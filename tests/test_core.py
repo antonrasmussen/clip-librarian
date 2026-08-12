@@ -6,7 +6,13 @@ from pathlib import Path
 from clip_librarian.ffmpeg_bin import parse_ffmpeg_probe, winget_ffmpeg_dirs
 from clip_librarian.jsonutil import extract_json_object
 from clip_librarian.models import Chapter, ClipAnalysis, Diagram, GlossaryEntry
-from clip_librarian.video import chunk_fps, chunk_ranges, format_timestamp, scene_windows
+from clip_librarian.video import (
+    chunk_fps,
+    chunk_ranges,
+    format_timestamp,
+    frame_seek_attempts,
+    scene_windows,
+)
 from clip_librarian.wiki import WikiStore
 from clip_librarian.youtube import is_youtube_url, parse_vtt, youtube_format_selector
 
@@ -56,9 +62,24 @@ def test_scene_windows_expands_tiny_eof_tail():
 
 
 def test_chunk_fps_caps_frames_for_small_context():
-    assert chunk_fps(12, max_frames=8) <= 8 / 12 + 1e-6
-    assert chunk_fps(45, max_frames=8) <= 0.25 + 1e-6
+    assert chunk_fps(12, max_frames=8) == 0.6666
+    assert chunk_fps(45, max_frames=8) == 0.1777
+    # Formatted fps must stay under budget even after 4-decimal rounding.
+    for duration in (12, 45, 60):
+        fps = chunk_fps(duration, max_frames=8)
+        assert float(f"{fps:.4f}") * duration <= 8 + 1e-9
     assert chunk_fps(2, max_frames=8) == 2.0
+
+
+def test_frame_seek_attempts_only_sseof_near_eof():
+    mid = frame_seek_attempts(120.0, duration_s=600.0)
+    assert mid[0] == ["-ss", "120.000"]
+    assert mid[1] == ["-ss", "119.750"]
+    assert all(args[0] != "-sseof" for args in mid)
+
+    near_end = frame_seek_attempts(599.5, duration_s=600.0)
+    assert near_end[0][0] == "-ss"
+    assert near_end[-1] == ["-sseof", "-0.20"]
 
 
 def test_format_timestamp():

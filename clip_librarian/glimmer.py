@@ -205,23 +205,22 @@ class GlimmerClient:
         url = self.base_url if self.base_url.endswith("/chat/completions") else (
             f"{self.base_url}/chat/completions"
         )
-        last_status: httpx.HTTPStatusError | None = None
+        last_detail = "503"
         try:
             with httpx.Client(timeout=self.timeout_s) as client:
                 for attempt in range(8):
                     response = client.post(url, headers=self._headers(), json=payload)
                     if response.status_code == 503:
-                        last_status = httpx.HTTPStatusError(
-                            "503", request=response.request, response=response
-                        )
+                        # Buffer before close — later error path must not re-read the body.
+                        last_detail = (response.text or "503")[:800]
+                        response.close()
                         time.sleep(min(4 * (attempt + 1), 20))
                         continue
                     response.raise_for_status()
                     data = response.json()
                     break
                 else:
-                    detail = last_status.response.text[:800] if last_status else "503"
-                    raise GlimmerError(f"Glimmer HTTP 503: {detail}")
+                    raise GlimmerError(f"Glimmer HTTP 503: {last_detail}")
         except httpx.HTTPStatusError as exc:
             detail = exc.response.text[:800]
             raise GlimmerError(f"Glimmer HTTP {exc.response.status_code}: {detail}") from exc

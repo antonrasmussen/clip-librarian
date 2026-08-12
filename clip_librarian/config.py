@@ -4,9 +4,6 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-# Video-first ingest unless the user explicitly disables it.
-os.environ.setdefault("GLIMMER_PREFER_VIDEO", "1")
-
 
 def _env(name: str, default: str) -> str:
     value = os.environ.get(name)

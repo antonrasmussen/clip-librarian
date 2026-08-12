@@ -106,10 +106,10 @@ Age-restricted or bot-gated YouTube videos: export a cookies.txt from your brows
 2. Probe duration with ffprobe, or `ffmpeg -i` if ffprobe is missing.
 3. Use YouTube captions when available; otherwise optional Whisper over the file.
 4. Plan windows (`full` or `scenes`).
-5. Transcode each window to **2 fps, max 480p** H.264 and send `input_video`. If that fails, fall back to timestamped stills (`GLIMMER_PREFER_VIDEO=0` skips straight to stills).
-7. Merge chunk JSON into one archive (second Glimmer call; local merge if synthesis fails).
-8. Extract diagram stills; optional still-image refine pass for OCR-ish slide text.
-9. Write markdown + FTS index under `data/wiki/`.
+5. Transcode each window to a capped-fps (≤8 frames, 384p) H.264 chunk and send `input_video`. If that fails, fall back to timestamped stills (`GLIMMER_PREFER_VIDEO=0` skips straight to stills).
+6. Merge chunk JSON into one archive (second Glimmer call; local merge if synthesis fails).
+7. Extract diagram stills; optional still-image refine pass for OCR-ish slide text.
+8. Write markdown + FTS index under `data/wiki/`.
 
 A 45‑minute lecture in `full` mode is ~60 Glimmer calls. Use `scenes` first.
 

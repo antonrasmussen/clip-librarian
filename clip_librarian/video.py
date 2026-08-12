@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 from dataclasses import dataclass
@@ -188,7 +189,10 @@ def detect_scenes(path: Path, threshold: float = 0.28) -> list[float]:
 def chunk_fps(duration_s: float, max_frames: int = 8, cap: float = 2.0) -> float:
     """Frame rate that keeps a chunk under max_frames (llama.cpp small-ctx safe)."""
     duration = max(0.5, float(duration_s))
-    return min(cap, max(0.25, max_frames / duration))
+    # Never floor fps above the budget — a 0.25 floor on 45s chunks encodes ~11 frames.
+    # Quantize down to 4 decimals so fps={fps:.4f} cannot round up past max_frames.
+    raw = min(cap, max_frames / duration)
+    return math.floor(raw * 10_000) / 10_000
 
 
 def transcode_chunk(
@@ -231,6 +235,26 @@ def transcode_chunk(
     return dest
 
 
+def frame_seek_attempts(
+    timestamp_s: float,
+    duration_s: float | None = None,
+) -> list[list[str]]:
+    """Seek args for still extraction; only use -sseof when the stamp is near EOF."""
+    ts = max(0.0, float(timestamp_s))
+    near_eof = False
+    if duration_s is not None and duration_s > 0:
+        ts = min(ts, max(0.0, float(duration_s) - 0.12))
+        near_eof = ts >= max(0.0, float(duration_s) - 1.0)
+    attempts: list[list[str]] = [
+        ["-ss", f"{ts:.3f}"],
+        ["-ss", f"{max(0.0, ts - 0.25):.3f}"],
+    ]
+    if near_eof:
+        # File-relative EOF seek is only safe when the requested stamp is already near the end.
+        attempts.append(["-sseof", "-0.20"])
+    return attempts
+
+
 def extract_frame(
     src: Path,
     dest: Path,
@@ -240,16 +264,10 @@ def extract_frame(
     duration_s: float | None = None,
 ) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    ts = max(0.0, timestamp_s)
-    if duration_s is not None and duration_s > 0:
-        ts = min(ts, max(0.0, duration_s - 0.12))
     vf = f"scale=-2:min({height}\\,ih),format=yuvj420p"
-    attempts = (
-        ["-ss", f"{ts:.3f}", "-i", str(src)],
-        ["-sseof", "-0.20", "-i", str(src)],
-    )
     last_err = ""
-    for seek in attempts:
+    for seek_args in frame_seek_attempts(timestamp_s, duration_s):
+        seek = [*seek_args, "-i", str(src)]
         cmd = [
             require_ffmpeg(),
             "-y",

@@ -39,6 +39,7 @@ link_ffmpeg_beside_llama() {
     dest="$llama_home/$name"
     [[ -f "$src" && ! -e "$dest" ]] || continue
     if command -v cygpath >/dev/null 2>&1; then
+      # //c and //H: MSYS converts single-/ switches into paths; cmd.exe still sees /c and /H.
       cmd.exe //c mklink //H "$(cygpath -w "$dest")" "$(cygpath -w "$src")" >/dev/null 2>&1 \
         || cp "$src" "$dest"
     else
