@@ -62,10 +62,12 @@ def test_scene_windows_expands_tiny_eof_tail():
 
 
 def test_chunk_fps_caps_frames_for_small_context():
-    assert chunk_fps(12, max_frames=8) == 8 / 12
-    assert chunk_fps(45, max_frames=8) == 8 / 45
-    assert chunk_fps(45, max_frames=8) * 45 <= 8 + 1e-9
-    assert chunk_fps(60, max_frames=8) * 60 <= 8 + 1e-9
+    assert chunk_fps(12, max_frames=8) == 0.6666
+    assert chunk_fps(45, max_frames=8) == 0.1777
+    # Formatted fps must stay under budget even after 4-decimal rounding.
+    for duration in (12, 45, 60):
+        fps = chunk_fps(duration, max_frames=8)
+        assert float(f"{fps:.4f}") * duration <= 8 + 1e-9
     assert chunk_fps(2, max_frames=8) == 2.0
 
 

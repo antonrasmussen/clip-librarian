@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 from dataclasses import dataclass
@@ -189,7 +190,9 @@ def chunk_fps(duration_s: float, max_frames: int = 8, cap: float = 2.0) -> float
     """Frame rate that keeps a chunk under max_frames (llama.cpp small-ctx safe)."""
     duration = max(0.5, float(duration_s))
     # Never floor fps above the budget — a 0.25 floor on 45s chunks encodes ~11 frames.
-    return min(cap, max_frames / duration)
+    # Quantize down to 4 decimals so fps={fps:.4f} cannot round up past max_frames.
+    raw = min(cap, max_frames / duration)
+    return math.floor(raw * 10_000) / 10_000
 
 
 def transcode_chunk(
