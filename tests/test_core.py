@@ -6,7 +6,7 @@ from pathlib import Path
 from clip_librarian.ffmpeg_bin import parse_ffmpeg_probe, winget_ffmpeg_dirs
 from clip_librarian.jsonutil import extract_json_object
 from clip_librarian.models import Chapter, ClipAnalysis, Diagram, GlossaryEntry
-from clip_librarian.video import chunk_ranges, format_timestamp, scene_windows
+from clip_librarian.video import chunk_fps, chunk_ranges, format_timestamp, scene_windows
 from clip_librarian.wiki import WikiStore
 from clip_librarian.youtube import is_youtube_url, parse_vtt, youtube_format_selector
 
@@ -45,6 +45,20 @@ def test_scene_windows_merge_and_cap():
     assert len(windows) <= 4
     assert windows[0].start_s == 0.0
     assert windows[-1].end_s <= 240
+    assert all(w.duration_s >= 8.0 - 1e-6 for w in windows)
+
+
+def test_scene_windows_expands_tiny_eof_tail():
+    windows = scene_windows([], duration_s=1228.5, pad_before_s=4, pad_after_s=12)
+    assert windows[-1].end_s == 1228.5
+    assert windows[-1].duration_s >= 8.0 - 1e-6
+    assert windows[-1].start_s <= 1220.5 + 1e-6
+
+
+def test_chunk_fps_caps_frames_for_small_context():
+    assert chunk_fps(12, max_frames=8) <= 8 / 12 + 1e-6
+    assert chunk_fps(45, max_frames=8) <= 0.25 + 1e-6
+    assert chunk_fps(2, max_frames=8) == 2.0
 
 
 def test_format_timestamp():

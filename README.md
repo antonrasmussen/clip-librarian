@@ -61,10 +61,10 @@ Or by hand:
 
 ```bash
 # if llama.cpp is on PATH
-llama serve -hf meta-models/Muse-Glimmer-30B-GGUF --port 8080 --fit on --fit-ctx 4096
+llama serve -hf meta-models/Muse-Glimmer-30B-GGUF --port 8080 --ctx-size 16384 --no-kv-offload --fit on
 
 # Windows CUDA build extracted to ~/llama.cpp
-~/llama.cpp/llama.exe serve -hf meta-models/Muse-Glimmer-30B-GGUF --port 8080 --fit on --fit-ctx 4096
+~/llama.cpp/llama.exe serve -hf meta-models/Muse-Glimmer-30B-GGUF --port 8080 --ctx-size 16384 --no-kv-offload --fit on
 ```
 
 If you set `GLIMMER_MEDIA_MODE=file` in `.env`, also pass `--media-path /abs/path/to/clip-librarian/data/media` so llama.cpp will read local chunk files. Default is `base64` (no extra flag; chunks are re-encoded to 2 fps / 480p so they stay small).
@@ -106,8 +106,7 @@ Age-restricted or bot-gated YouTube videos: export a cookies.txt from your brows
 2. Probe duration with ffprobe, or `ffmpeg -i` if ffprobe is missing.
 3. Use YouTube captions when available; otherwise optional Whisper over the file.
 4. Plan windows (`full` or `scenes`).
-5. Transcode each window to **2 fps, max 480p** H.264 — matches Glimmer’s sampler and stays under 96 frames.
-6. Send `input_video` to the OpenAI-compatible server. If that fails, fall back to timestamped stills.
+5. Transcode each window to **2 fps, max 480p** H.264 and send `input_video`. If that fails, fall back to timestamped stills (`GLIMMER_PREFER_VIDEO=0` skips straight to stills).
 7. Merge chunk JSON into one archive (second Glimmer call; local merge if synthesis fails).
 8. Extract diagram stills; optional still-image refine pass for OCR-ish slide text.
 9. Write markdown + FTS index under `data/wiki/`.
@@ -122,6 +121,7 @@ A 45‑minute lecture in `full` mode is ~60 Glimmer calls. Use `scenes` first.
 | `GLIMMER_MODEL` | `meta-models/Muse-Glimmer-30B` | Model id the server expects |
 | `GLIMMER_API_KEY` | `sk-no-key-required` | Bearer token |
 | `GLIMMER_MEDIA_MODE` | `base64` | `base64` or `file` |
+| `GLIMMER_PREFER_VIDEO` | `1` | try `input_video` before stills (`0` = stills only) |
 | `CLIP_LIBRARIAN_DATA` | `./data` | Wiki, media chunks, SQLite |
 | `WHISPER_MODEL` | `base.en` | faster-whisper size |
 | `YTDLP_MAX_HEIGHT` | `720` | YouTube download cap |

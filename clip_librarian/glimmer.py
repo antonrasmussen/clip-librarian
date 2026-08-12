@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import mimetypes
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -22,6 +23,11 @@ class GlimmerError(RuntimeError):
     pass
 
 
+def is_context_overflow(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return "exceed_context" in text or "exceeds the available context" in text
+
+
 class GlimmerClient:
     def __init__(
         self,
@@ -30,13 +36,14 @@ class GlimmerClient:
         api_key: str = "sk-no-key-required",
         media_mode: str = "base64",
         timeout_s: float = 600.0,
+        prefer_video: bool = True,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.media_mode = media_mode
         self.timeout_s = timeout_s
-        self.prefer_video = True
+        self.prefer_video = prefer_video
 
     def health(self) -> str:
         url = self.base_url
@@ -65,7 +72,7 @@ class GlimmerClient:
         transcript_slice: str,
         video_path: Path,
         frame_paths: list[tuple[float, Path]] | None = None,
-        reasoning_strength: str = "medium",
+        reasoning_strength: str = "low",
     ) -> dict[str, Any]:
         prompt = chunk_user_prompt(
             filename=filename,
@@ -75,13 +82,11 @@ class GlimmerClient:
             end_s=end_s,
             transcript_slice=transcript_slice,
         )
-        content: list[dict[str, Any]]
         if self.prefer_video:
-            content = [self._video_part(video_path), {"type": "text", "text": prompt}]
             try:
                 return self._complete_json(
                     system=SYSTEM_PROMPT,
-                    content=content,
+                    content=[self._video_part(video_path), {"type": "text", "text": prompt}],
                     reasoning_strength=reasoning_strength,
                 )
             except GlimmerError:
@@ -90,16 +95,26 @@ class GlimmerClient:
             raise GlimmerError(
                 "Video ingest failed and no fallback frames were provided."
             )
-        content = []
-        for ts, frame in frame_paths:
-            content.append({"type": "text", "text": f"[frame @ {ts:.2f}s]"})
-            content.append(self._image_part(frame))
-        content.append({"type": "text", "text": prompt})
-        return self._complete_json(
-            system=SYSTEM_PROMPT,
-            content=content,
-            reasoning_strength=reasoning_strength,
-        )
+        last_error: GlimmerError | None = None
+        frames = list(frame_paths)
+        while frames:
+            content: list[dict[str, Any]] = []
+            for ts, frame in frames:
+                content.append({"type": "text", "text": f"[frame @ {ts:.2f}s]"})
+                content.append(self._image_part(frame))
+            content.append({"type": "text", "text": prompt})
+            try:
+                return self._complete_json(
+                    system=SYSTEM_PROMPT,
+                    content=content,
+                    reasoning_strength=reasoning_strength,
+                )
+            except GlimmerError as exc:
+                last_error = exc
+                if not is_context_overflow(exc) or len(frames) <= 1:
+                    raise
+                frames = frames[::2][: max(1, len(frames) // 2)] or frames[:1]
+        raise last_error or GlimmerError("Glimmer returned no JSON for this chunk")
 
     def synthesize(
         self,
@@ -158,8 +173,14 @@ class GlimmerClient:
                     reasoning_strength=reasoning_strength,
                     json_mode=use_json_mode,
                 )
+            except GlimmerError as exc:
+                last_error = exc
+                if use_json_mode and "HTTP 400" in str(exc):
+                    continue
+                raise
+            try:
                 return extract_json_object(text)
-            except Exception as exc:  # noqa: BLE001 — retry then raise
+            except Exception as exc:  # noqa: BLE001 — retry without json_mode
                 last_error = exc
                 continue
         raise GlimmerError(f"Glimmer did not return usable JSON: {last_error}") from last_error
@@ -184,11 +205,23 @@ class GlimmerClient:
         url = self.base_url if self.base_url.endswith("/chat/completions") else (
             f"{self.base_url}/chat/completions"
         )
+        last_status: httpx.HTTPStatusError | None = None
         try:
             with httpx.Client(timeout=self.timeout_s) as client:
-                response = client.post(url, headers=self._headers(), json=payload)
-                response.raise_for_status()
-                data = response.json()
+                for attempt in range(8):
+                    response = client.post(url, headers=self._headers(), json=payload)
+                    if response.status_code == 503:
+                        last_status = httpx.HTTPStatusError(
+                            "503", request=response.request, response=response
+                        )
+                        time.sleep(min(4 * (attempt + 1), 20))
+                        continue
+                    response.raise_for_status()
+                    data = response.json()
+                    break
+                else:
+                    detail = last_status.response.text[:800] if last_status else "503"
+                    raise GlimmerError(f"Glimmer HTTP 503: {detail}")
         except httpx.HTTPStatusError as exc:
             detail = exc.response.text[:800]
             raise GlimmerError(f"Glimmer HTTP {exc.response.status_code}: {detail}") from exc

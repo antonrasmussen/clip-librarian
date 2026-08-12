@@ -145,6 +145,7 @@ def ingest_iter(
                 model=cfg.glimmer_model,
                 api_key=cfg.glimmer_api_key,
                 media_mode=cfg.glimmer_media_mode,
+                prefer_video=cfg.glimmer_prefer_video,
             )
             client.health()
         except GlimmerError as exc:
@@ -175,17 +176,24 @@ def ingest_iter(
 
     chunk_notes: list[dict[str, Any]] = []
     for i, window in enumerate(windows, start=1):
+        kind = "video + Glimmer" if client.prefer_video else "stills + Glimmer"
         yield "status", (
             f"Chunk {i}/{len(windows)} · {window.start_s:.1f}–{window.end_s:.1f}s "
-            "(transcode + Glimmer)…"
+            f"({kind})…"
         )
         chunk_path = media_root / f"chunk-{i:03d}.mp4"
-        transcode_chunk(src, chunk_path, window.start_s, window.duration_s)
         frames_dir = media_root / f"chunk-{i:03d}-frames"
         frame_paths = None
-        if not client.prefer_video:
+        if client.prefer_video:
+            transcode_chunk(src, chunk_path, window.start_s, window.duration_s, max_frames=8)
+        else:
             frame_paths = extract_contact_sheet_frames(
-                src, frames_dir, window.start_s, window.end_s
+                src,
+                frames_dir,
+                window.start_s,
+                window.end_s,
+                max_frames=3,
+                duration_s=info.duration_s,
             )
         try:
             note = client.analyze_chunk(
@@ -195,14 +203,19 @@ def ingest_iter(
                 start_s=window.start_s,
                 end_s=window.end_s,
                 transcript_slice=slice_transcript(segments, window.start_s, window.end_s),
-                video_path=chunk_path,
+                video_path=chunk_path if client.prefer_video else src,
                 frame_paths=frame_paths,
             )
         except GlimmerError:
             if frame_paths is None:
                 yield "status", "Video ingest failed — falling back to still frames…"
                 frame_paths = extract_contact_sheet_frames(
-                    src, frames_dir, window.start_s, window.end_s
+                    src,
+                    frames_dir,
+                    window.start_s,
+                    window.end_s,
+                    max_frames=3,
+                    duration_s=info.duration_s,
                 )
                 note = client.analyze_chunk(
                     filename=display_name,
@@ -303,7 +316,7 @@ def _extract_diagram_stills(src: Path, dest_dir: Path, analysis: ClipAnalysis) -
         used.add(name)
         dest = dest_dir / f"{name}.jpg"
         try:
-            extract_frame(src, dest, stamp)
+            extract_frame(src, dest, stamp, duration_s=analysis.duration_s)
             diagram.image_path = dest
         except Exception:
             diagram.image_path = None

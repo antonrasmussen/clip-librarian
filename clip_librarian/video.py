@@ -135,7 +135,30 @@ def scene_windows(
             idx = 1 + round(i * (len(windows) - 3) / max(inner - 1, 1)) if inner else 1
             keep.add(min(len(windows) - 2, max(1, idx)))
         windows = [w for i, w in enumerate(windows) if i in keep]
-    return windows[:max_windows] if max_windows else windows
+    windows = windows[:max_windows] if max_windows else windows
+    return _ensure_min_window_duration(windows, duration_s)
+
+
+def _ensure_min_window_duration(
+    windows: list[TimeRange],
+    duration_s: float,
+    min_s: float = 8.0,
+) -> list[TimeRange]:
+    """EOF scene stamps can yield a 4s tail that FFmpeg cannot seek into."""
+    if not windows:
+        return windows
+    out: list[TimeRange] = []
+    for window in windows:
+        end = min(window.end_s, duration_s)
+        start = window.start_s
+        if end - start < min_s:
+            start = max(0.0, end - min_s)
+        candidate = TimeRange(round(start, 3), round(end, 3))
+        if out and candidate.start_s <= out[-1].end_s + 1.0:
+            out[-1] = TimeRange(out[-1].start_s, max(out[-1].end_s, candidate.end_s))
+        else:
+            out.append(candidate)
+    return out
 
 
 def detect_scenes(path: Path, threshold: float = 0.28) -> list[float]:
@@ -162,9 +185,24 @@ def detect_scenes(path: Path, threshold: float = 0.28) -> list[float]:
     return unique
 
 
-def transcode_chunk(src: Path, dest: Path, start_s: float, duration_s: float) -> Path:
-    """2 fps / max-480p H.264 chunk sized for Glimmer's 96-frame cap."""
+def chunk_fps(duration_s: float, max_frames: int = 8, cap: float = 2.0) -> float:
+    """Frame rate that keeps a chunk under max_frames (llama.cpp small-ctx safe)."""
+    duration = max(0.5, float(duration_s))
+    return min(cap, max(0.25, max_frames / duration))
+
+
+def transcode_chunk(
+    src: Path,
+    dest: Path,
+    start_s: float,
+    duration_s: float,
+    *,
+    max_frames: int = 8,
+    height: int = 384,
+) -> Path:
+    """Low-res H.264 chunk with a hard frame cap for small Glimmer context windows."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    fps = chunk_fps(duration_s, max_frames=max_frames)
     cmd = [
         require_ffmpeg(),
         "-y",
@@ -175,7 +213,7 @@ def transcode_chunk(src: Path, dest: Path, start_s: float, duration_s: float) ->
         "-i",
         str(src),
         "-vf",
-        "scale=-2:min(480\\,ih),fps=2",
+        f"scale=-2:min({height}\\,ih),fps={fps:.4f}",
         "-c:v",
         "libx264",
         "-preset",
@@ -193,25 +231,45 @@ def transcode_chunk(src: Path, dest: Path, start_s: float, duration_s: float) ->
     return dest
 
 
-def extract_frame(src: Path, dest: Path, timestamp_s: float) -> Path:
+def extract_frame(
+    src: Path,
+    dest: Path,
+    timestamp_s: float,
+    *,
+    height: int = 384,
+    duration_s: float | None = None,
+) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        require_ffmpeg(),
-        "-y",
-        "-ss",
-        f"{max(0.0, timestamp_s):.3f}",
-        "-i",
-        str(src),
-        "-frames:v",
-        "1",
-        "-q:v",
-        "3",
-        str(dest),
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if result.returncode != 0 or not dest.exists():
-        raise FfmpegError(result.stderr.strip() or f"failed to extract frame at {timestamp_s}s")
-    return dest
+    ts = max(0.0, timestamp_s)
+    if duration_s is not None and duration_s > 0:
+        ts = min(ts, max(0.0, duration_s - 0.12))
+    vf = f"scale=-2:min({height}\\,ih),format=yuvj420p"
+    attempts = (
+        ["-ss", f"{ts:.3f}", "-i", str(src)],
+        ["-sseof", "-0.20", "-i", str(src)],
+    )
+    last_err = ""
+    for seek in attempts:
+        cmd = [
+            require_ffmpeg(),
+            "-y",
+            *seek,
+            "-vf",
+            vf,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "5",
+            "-strict",
+            "unofficial",
+            str(dest),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if result.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+            return dest
+        last_err = (result.stderr or "").strip()
+        dest.unlink(missing_ok=True)
+    raise FfmpegError(last_err or f"failed to extract frame at {timestamp_s}s")
 
 
 def extract_contact_sheet_frames(
@@ -219,19 +277,24 @@ def extract_contact_sheet_frames(
     dest_dir: Path,
     start_s: float,
     end_s: float,
-    fps: float = 2.0,
-    max_frames: int = 96,
+    max_frames: int = 3,
+    height: int = 384,
+    duration_s: float | None = None,
 ) -> list[tuple[float, Path]]:
-    """Keyframe fallback when the server cannot ingest video."""
+    """A few evenly spaced stills — small llama.cpp context cannot take a full 2fps sheet."""
     dest_dir.mkdir(parents=True, exist_ok=True)
-    duration = max(0.5, end_s - start_s)
-    interval = 1.0 / max(fps, 0.1)
-    count = min(max_frames, max(1, int(duration / interval) + 1))
+    count = max(1, min(max_frames, 8))
+    hi = end_s if duration_s is None else min(end_s, duration_s)
+    lo = max(0.0, start_s)
+    # Stay off the last packet so -ss does not land past EOF.
+    hi = max(lo, hi - 0.12)
+    span = max(0.0, hi - lo)
     frames: list[tuple[float, Path]] = []
     for i in range(count):
-        ts = min(end_s, start_s + i * (duration / max(count - 1, 1)))
+        frac = 0.5 if count == 1 else i / (count - 1)
+        ts = lo + span * frac
         out = dest_dir / f"frame-{i:03d}.jpg"
-        extract_frame(src, out, ts)
+        extract_frame(src, out, ts, height=height, duration_s=duration_s or hi)
         frames.append((round(ts, 3), out))
     return frames
 
