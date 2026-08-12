@@ -4,10 +4,20 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+# Video-first ingest unless the user explicitly disables it.
+os.environ.setdefault("GLIMMER_PREFER_VIDEO", "1")
+
 
 def _env(name: str, default: str) -> str:
     value = os.environ.get(name)
     return default if value is None or value.strip() == "" else value.strip()
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None or value.strip() == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -16,6 +26,7 @@ class Settings:
     glimmer_model: str
     glimmer_api_key: str
     glimmer_media_mode: str
+    glimmer_prefer_video: bool
     data_dir: Path
     whisper_model: str
     ytdlp_max_height: int
@@ -53,6 +64,7 @@ def load_settings() -> Settings:
         glimmer_model=_env("GLIMMER_MODEL", "meta-models/Muse-Glimmer-30B"),
         glimmer_api_key=_env("GLIMMER_API_KEY", "sk-no-key-required"),
         glimmer_media_mode=mode,
+        glimmer_prefer_video=_env_bool("GLIMMER_PREFER_VIDEO", True),
         data_dir=data,
         whisper_model=_env("WHISPER_MODEL", "base.en"),
         ytdlp_max_height=int(_env("YTDLP_MAX_HEIGHT", "720")),
