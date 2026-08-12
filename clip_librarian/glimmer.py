@@ -214,6 +214,7 @@ class GlimmerClient:
                         last_status = httpx.HTTPStatusError(
                             "503", request=response.request, response=response
                         )
+                        response.close()
                         time.sleep(min(4 * (attempt + 1), 20))
                         continue
                     response.raise_for_status()
