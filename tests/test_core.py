@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from clip_librarian.ffmpeg_bin import parse_ffmpeg_probe, winget_ffmpeg_dirs
 from clip_librarian.jsonutil import extract_json_object
 from clip_librarian.models import Chapter, ClipAnalysis, Diagram, GlossaryEntry
 from clip_librarian.video import chunk_ranges, format_timestamp, scene_windows
 from clip_librarian.wiki import WikiStore
+from clip_librarian.youtube import is_youtube_url, parse_vtt, youtube_format_selector
 
 
 def test_extract_json_strips_fences_and_special_tokens():
@@ -50,6 +52,70 @@ def test_format_timestamp():
     assert format_timestamp(3661) == "1:01:01"
 
 
+def test_youtube_format_avoids_merge_without_ffmpeg():
+    with_ff = youtube_format_selector(720, has_ffmpeg=True)
+    without_ff = youtube_format_selector(720, has_ffmpeg=False)
+    assert "+ba" in with_ff
+    assert "+ba" not in without_ff
+    assert "b[ext=mp4]" in without_ff
+
+
+def test_winget_ffmpeg_dirs(tmp_path: Path):
+    bin_dir = (
+        tmp_path
+        / "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe"
+        / "ffmpeg-9.0-full_build"
+        / "bin"
+    )
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "ffmpeg.exe").write_bytes(b"")
+    (bin_dir / "ffprobe.exe").write_bytes(b"")
+    assert winget_ffmpeg_dirs(tmp_path) == [bin_dir.resolve()]
+
+
+def test_parse_ffmpeg_probe_banner():
+    banner = """
+Input #0, mov,mp4, from 'talk.mp4':
+  Duration: 00:10:15.12, start: 0.000000, bitrate: 1234 kb/s
+    Stream #0:0(und): Video: h264 (High) (avc1 / 0x31637661), yuv420p, 1920x1080, 1146 kb/s, 29.97 fps, 29.97 tbr
+"""
+    duration, width, height, fps = parse_ffmpeg_probe(banner)
+    assert abs(duration - 615.12) < 0.01
+    assert (width, height) == (1920, 1080)
+    assert fps == 29.97
+
+
+def test_is_youtube_url():
+    assert is_youtube_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert is_youtube_url("https://youtu.be/dQw4w9WgXcQ")
+    assert is_youtube_url("youtube.com/watch?v=dQw4w9WgXcQ")
+    assert is_youtube_url("https://www.youtube.com/shorts/abcdef12345")
+    assert not is_youtube_url("talk.mp4")
+    assert not is_youtube_url("https://vimeo.com/123")
+    assert not is_youtube_url("https://www.youtube.com/playlist?list=PLxxxx")
+
+
+def test_parse_vtt(tmp_path: Path):
+    vtt = tmp_path / "en.vtt"
+    vtt.write_text(
+        """WEBVTT
+
+00:00:01.000 --> 00:00:04.000
+Hello <b>world</b>
+
+00:01:10.500 --> 00:01:12.000
+Scaled attention
+""",
+        encoding="utf-8",
+    )
+    segments = parse_vtt(vtt)
+    assert len(segments) == 2
+    assert segments[0].start_s == 1.0
+    assert segments[0].text == "Hello world"
+    assert segments[1].start_s == 70.5
+    assert "attention" in segments[1].text
+
+
 def test_wiki_write_and_search(tmp_path: Path):
     store = WikiStore(tmp_path / "wiki", tmp_path / "index.sqlite")
     clip_id = store.new_clip_id("attention-is-all-you-need.mp4")
@@ -80,9 +146,11 @@ def test_wiki_write_and_search(tmp_path: Path):
         notable_quotes=["Attention is all you need."],
         transcript="[02:00] scaled dot product attention",
         mode="dry",
+        source_url="https://www.youtube.com/watch?v=example",
     )
     record = store.write(clip_id, analysis)
-    assert (record.wiki_dir / "index.md").exists()
+    index = (record.wiki_dir / "index.md").read_text(encoding="utf-8")
+    assert "youtube.com/watch?v=example" in index
     assert (record.wiki_dir / "glossary.md").exists()
     assert (record.wiki_dir / "transcript.md").exists()
     chapters = list((record.wiki_dir / "chapters").glob("*.md"))

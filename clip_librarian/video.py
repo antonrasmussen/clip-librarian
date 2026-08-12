@@ -2,26 +2,14 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from clip_librarian.ffmpeg_bin import FfmpegError, ffprobe_exe, parse_ffmpeg_probe, require_ffmpeg
 from clip_librarian.models import TimeRange
 
 _SCENE_PTS = re.compile(r"pts_time:([\d.]+)")
-
-
-class FfmpegError(RuntimeError):
-    pass
-
-
-def require_ffmpeg() -> None:
-    missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
-    if missing:
-        raise FfmpegError(
-            "Missing " + ", ".join(missing) + ". Install FFmpeg and make sure it is on PATH."
-        )
 
 
 @dataclass(frozen=True)
@@ -34,9 +22,16 @@ class VideoInfo:
 
 
 def probe(path: Path) -> VideoInfo:
-    require_ffmpeg()
+    probe_bin = ffprobe_exe()
+    if probe_bin:
+        return _probe_ffprobe(path, probe_bin)
+    ffmpeg = require_ffmpeg()
+    return _probe_ffmpeg(path, ffmpeg)
+
+
+def _probe_ffprobe(path: Path, probe_bin: str) -> VideoInfo:
     cmd = [
-        "ffprobe",
+        probe_bin,
         "-v",
         "error",
         "-print_format",
@@ -64,6 +59,19 @@ def probe(path: Path) -> VideoInfo:
         except (ValueError, ZeroDivisionError):
             fps = None
         break
+    if duration <= 0:
+        raise FfmpegError(f"could not read duration from {path}")
+    return VideoInfo(path=path, duration_s=duration, width=width, height=height, fps=fps)
+
+
+def _probe_ffmpeg(path: Path, ffmpeg: str) -> VideoInfo:
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    duration, width, height, fps = parse_ffmpeg_probe((result.stderr or "") + (result.stdout or ""))
     if duration <= 0:
         raise FfmpegError(f"could not read duration from {path}")
     return VideoInfo(path=path, duration_s=duration, width=width, height=height, fps=fps)
@@ -131,9 +139,8 @@ def scene_windows(
 
 
 def detect_scenes(path: Path, threshold: float = 0.28) -> list[float]:
-    require_ffmpeg()
     cmd = [
-        "ffmpeg",
+        require_ffmpeg(),
         "-hide_banner",
         "-i",
         str(path),
@@ -157,10 +164,9 @@ def detect_scenes(path: Path, threshold: float = 0.28) -> list[float]:
 
 def transcode_chunk(src: Path, dest: Path, start_s: float, duration_s: float) -> Path:
     """2 fps / max-480p H.264 chunk sized for Glimmer's 96-frame cap."""
-    require_ffmpeg()
     dest.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        "ffmpeg",
+        require_ffmpeg(),
         "-y",
         "-ss",
         f"{start_s:.3f}",
@@ -188,10 +194,9 @@ def transcode_chunk(src: Path, dest: Path, start_s: float, duration_s: float) ->
 
 
 def extract_frame(src: Path, dest: Path, timestamp_s: float) -> Path:
-    require_ffmpeg()
     dest.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        "ffmpeg",
+        require_ffmpeg(),
         "-y",
         "-ss",
         f"{max(0.0, timestamp_s):.3f}",
@@ -218,7 +223,6 @@ def extract_contact_sheet_frames(
     max_frames: int = 96,
 ) -> list[tuple[float, Path]]:
     """Keyframe fallback when the server cannot ingest video."""
-    require_ffmpeg()
     dest_dir.mkdir(parents=True, exist_ok=True)
     duration = max(0.5, end_s - start_s)
     interval = 1.0 / max(fps, 0.1)

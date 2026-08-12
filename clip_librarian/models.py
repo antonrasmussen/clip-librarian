@@ -58,6 +58,7 @@ class ClipAnalysis:
     notable_quotes: list[str] = field(default_factory=list)
     transcript: str = ""
     mode: str = "full"
+    source_url: str = ""
 
 
 @dataclass

@@ -89,6 +89,7 @@ class WikiStore:
             "clip_id": clip_id,
             "title": analysis.title,
             "source_name": analysis.source_name,
+            "source_url": analysis.source_url,
             "duration_s": analysis.duration_s,
             "mode": analysis.mode,
             "chapter_count": len(analysis.chapters),
@@ -207,10 +208,20 @@ class WikiStore:
             conn.commit()
 
     def _render_index(self, analysis: ClipAnalysis) -> str:
+        if analysis.source_url:
+            source_line = (
+                f"Source: [{analysis.source_name}]({analysis.source_url}) · "
+                f"Duration: {format_timestamp(analysis.duration_s)} · Mode: `{analysis.mode}`"
+            )
+        else:
+            source_line = (
+                f"Source: `{analysis.source_name}` · "
+                f"Duration: {format_timestamp(analysis.duration_s)} · Mode: `{analysis.mode}`"
+            )
         lines = [
             f"# {analysis.title}",
             "",
-            f"Source: `{analysis.source_name}` · Duration: {format_timestamp(analysis.duration_s)} · Mode: `{analysis.mode}`",
+            source_line,
             "",
             "## Overview",
             "",
@@ -290,6 +301,7 @@ def analysis_from_merged_json(
     duration_s: float,
     transcript: str,
     mode: str,
+    source_url: str = "",
 ) -> ClipAnalysis:
     from clip_librarian.jsonutil import as_float, as_str, as_str_list
 
@@ -340,4 +352,5 @@ def analysis_from_merged_json(
         notable_quotes=as_str_list(payload.get("notable_quotes")),
         transcript=transcript,
         mode=mode,
+        source_url=source_url,
     )

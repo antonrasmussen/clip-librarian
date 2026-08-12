@@ -14,6 +14,7 @@ def fake_analysis(
     scene_times: list[float],
     transcript: str,
     mode: str,
+    source_url: str = "",
 ) -> ClipAnalysis:
     chapters: list[Chapter] = []
     for i, window in enumerate(windows, start=1):
@@ -61,4 +62,5 @@ def fake_analysis(
         notable_quotes=[],
         transcript=transcript,
         mode=mode,
+        source_url=source_url,
     )

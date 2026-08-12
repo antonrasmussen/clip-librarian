@@ -29,6 +29,13 @@ from clip_librarian.video import (
     transcode_chunk,
 )
 from clip_librarian.wiki import WikiStore, analysis_from_merged_json, slugify
+from clip_librarian.youtube import (
+    YoutubeError,
+    download_youtube,
+    is_youtube_url,
+    looks_like_url,
+    parse_vtt,
+)
 
 Progress = Callable[[str], None]
 IngestMode = Literal["full", "scenes", "dry"]
@@ -44,16 +51,17 @@ class IngestOptions:
     scene_threshold: float = 0.28
     refine_diagrams: bool = True
     max_refine: int = 12
+    prefer_captions: bool = True
 
 
 def ingest(
-    video_path: str | Path,
+    source: str | Path,
     options: IngestOptions | None = None,
     settings: Settings | None = None,
     progress: Progress | None = None,
 ) -> ClipRecord:
     record = None
-    for event, payload in ingest_iter(video_path, options=options, settings=settings):
+    for event, payload in ingest_iter(source, options=options, settings=settings):
         if event == "status" and progress:
             progress(str(payload))
         elif event == "done":
@@ -64,29 +72,58 @@ def ingest(
 
 
 def ingest_iter(
-    video_path: str | Path,
+    source: str | Path,
     options: IngestOptions | None = None,
     settings: Settings | None = None,
 ) -> Iterator[tuple[str, Any]]:
     opts = options or IngestOptions()
     cfg = settings or load_settings()
-    src = Path(video_path).expanduser().resolve()
-    if not src.exists():
-        raise FileNotFoundError(src)
+    raw = str(source).strip()
+    source_url = ""
+    caption_path: Path | None = None
+    display_name: str
+
+    if is_youtube_url(raw):
+        yield "status", f"Downloading YouTube video…\n{raw}"
+        downloaded = download_youtube(
+            raw,
+            cfg.downloads_dir,
+            max_height=cfg.ytdlp_max_height,
+            cookies=cfg.ytdlp_cookies,
+        )
+        src = downloaded.path
+        source_url = downloaded.url
+        display_name = downloaded.title or src.name
+        caption_path = downloaded.caption_path if opts.prefer_captions else None
+        yield "status", f"Saved {src.name} · {display_name}"
+    else:
+        if looks_like_url(raw):
+            raise YoutubeError(
+                f"Only YouTube URLs are supported as remote input (got {raw}). "
+                "Upload a file or pass a youtube.com / youtu.be link."
+            )
+        src = Path(raw).expanduser().resolve()
+        if not src.exists():
+            raise FileNotFoundError(src)
+        display_name = src.name
 
     yield "status", f"Probing {src.name}…"
     info = probe(src)
     yield "status", f"Duration {info.duration_s:.1f}s · {info.width}x{info.height}"
 
     wiki = WikiStore(cfg.wiki_dir, cfg.index_path)
-    clip_id = wiki.new_clip_id(src.name)
+    clip_id = wiki.new_clip_id(display_name)
     media_root = cfg.media_dir / clip_id
     media_root.mkdir(parents=True, exist_ok=True)
     diagrams_dir = wiki.clip_dir(clip_id) / "diagrams"
 
     segments: list[TranscriptSegment] = []
     transcript_text = ""
-    if opts.whisper:
+    if caption_path and caption_path.exists():
+        segments = parse_vtt(caption_path)
+        transcript_text = full_transcript(segments)
+        yield "status", f"YouTube captions: {len(segments)} cues ({caption_path.name})."
+    elif opts.whisper:
         if not whisper_available():
             yield "status", "Whisper requested but faster-whisper is not installed — skipping."
         else:
@@ -99,37 +136,42 @@ def ingest_iter(
     windows = _plan_windows(src, info.duration_s, opts)
     yield "status", f"{len(windows)} visual window(s)."
 
-    if opts.mode == "dry":
+    use_glimmer = opts.mode != "dry"
+    if use_glimmer:
+        yield "status", f"Connecting to Muse Glimmer at {cfg.glimmer_base_url}…"
+        try:
+            client = GlimmerClient(
+                base_url=cfg.glimmer_base_url,
+                model=cfg.glimmer_model,
+                api_key=cfg.glimmer_api_key,
+                media_mode=cfg.glimmer_media_mode,
+            )
+            client.health()
+        except GlimmerError as exc:
+            yield "status", (
+                f"{exc}\n"
+                "Continuing in dry-run (wiki structure + captions, no model notes).\n"
+                "Start llama.cpp for real analysis:\n"
+                "  llama serve -hf meta-models/Muse-Glimmer-30B-GGUF --port 8080 --ctx-size 32768"
+            )
+            use_glimmer = False
+
+    if not use_glimmer:
         scenes = detect_scenes(src, opts.scene_threshold) if windows else []
         analysis = fake_analysis(
-            source_name=src.name,
+            source_name=display_name,
             duration_s=info.duration_s,
             windows=windows,
             scene_times=scenes,
             transcript=transcript_text,
             mode="dry",
+            source_url=source_url,
         )
         _extract_diagram_stills(src, diagrams_dir, analysis)
         record = wiki.write(clip_id, analysis)
         yield "status", f"Wrote dry-run wiki → {record.wiki_dir}"
         yield "done", record
         return
-
-    yield "status", f"Connecting to Muse Glimmer at {cfg.glimmer_base_url}…"
-    client = GlimmerClient(
-        base_url=cfg.glimmer_base_url,
-        model=cfg.glimmer_model,
-        api_key=cfg.glimmer_api_key,
-        media_mode=cfg.glimmer_media_mode,
-    )
-    try:
-        client.health()
-    except GlimmerError as exc:
-        raise GlimmerError(
-            f"{exc}\nStart llama.cpp first, e.g.\n"
-            "  llama serve -hf meta-models/Muse-Glimmer-30B-GGUF --port 8080 --ctx-size 32768\n"
-            "Or run with mode=dry to try the wiki without the model."
-        ) from exc
 
     chunk_notes: list[dict[str, Any]] = []
     for i, window in enumerate(windows, start=1):
@@ -147,7 +189,7 @@ def ingest_iter(
             )
         try:
             note = client.analyze_chunk(
-                filename=src.name,
+                filename=display_name,
                 chunk_index=i,
                 chunk_count=len(windows),
                 start_s=window.start_s,
@@ -163,7 +205,7 @@ def ingest_iter(
                     src, frames_dir, window.start_s, window.end_s
                 )
                 note = client.analyze_chunk(
-                    filename=src.name,
+                    filename=display_name,
                     chunk_index=i,
                     chunk_count=len(windows),
                     start_s=window.start_s,
@@ -180,25 +222,27 @@ def ingest_iter(
     yield "status", "Synthesizing archive…"
     try:
         merged = client.synthesize(
-            filename=src.name,
+            filename=display_name,
             duration_s=info.duration_s,
             chunk_notes=chunk_notes,
         )
         analysis = analysis_from_merged_json(
             merged,
-            source_name=src.name,
+            source_name=display_name,
             duration_s=info.duration_s,
             transcript=transcript_text,
             mode=opts.mode,
+            source_url=source_url,
         )
     except (GlimmerError, ValueError) as exc:
         yield "status", f"Synthesis failed ({exc}); merging chunks locally."
         analysis = _fallback_merge(
             chunk_notes,
-            source_name=src.name,
+            source_name=display_name,
             duration_s=info.duration_s,
             transcript=transcript_text,
             mode=opts.mode,
+            source_url=source_url,
         )
 
     _extract_diagram_stills(src, diagrams_dir, analysis)
@@ -272,6 +316,7 @@ def _fallback_merge(
     duration_s: float,
     transcript: str,
     mode: str,
+    source_url: str = "",
 ) -> ClipAnalysis:
     chapters: list[Chapter] = []
     diagrams: list[Diagram] = []
@@ -346,4 +391,5 @@ def _fallback_merge(
         notable_quotes=quotes,
         transcript=transcript,
         mode=mode,
+        source_url=source_url,
     )

@@ -31,24 +31,30 @@ def build_demo(settings: Settings | None = None) -> gr.Blocks:
         mapping = {label: c["clip_id"] for label, c in zip(labels, clips)}
         return gr.update(choices=labels, value=labels[0] if labels else None), mapping
 
-    def run_ingest(video, mode, whisper, chunk_s, max_chunks, refine):
-        path = _video_path(video)
-        if path is None or not path.exists():
-            yield "Drop or record a video first.", "", [], None
-            return
+    def run_ingest(youtube_url, video, mode, whisper, prefer_captions, chunk_s, max_chunks, refine):
+        url = (youtube_url or "").strip()
+        if url:
+            source: str | Path = url
+        else:
+            path = _video_path(video)
+            if path is None or not path.exists():
+                yield "Paste a YouTube URL or upload a video.", "", [], None
+                return
+            source = path
         opts = IngestOptions(
             mode=mode,
             whisper=bool(whisper),
             chunk_s=float(chunk_s or 45),
             max_chunks=int(max_chunks or 0),
             refine_diagrams=bool(refine),
+            prefer_captions=bool(prefer_captions),
         )
         log: list[str] = []
         overview = ""
         gallery: list[str] = []
         clip_id = None
         try:
-            for kind, payload in ingest_iter(path, options=opts, settings=cfg):
+            for kind, payload in ingest_iter(source, options=opts, settings=cfg):
                 if kind == "status":
                     log.append(str(payload))
                     yield "\n".join(log), overview, gallery, clip_id
@@ -95,9 +101,9 @@ def build_demo(settings: Settings | None = None) -> gr.Blocks:
         gr.Markdown(
             """
 # Clip Librarian
-Local lectures, tutorials, and meetings → a searchable markdown wiki.
+YouTube links or local recordings → a searchable markdown wiki.
 
-Muse Glimmer reads the pictures. Whisper (optional) hears the words. Nothing leaves this machine.
+Muse Glimmer reads the pictures. Whisper (or YouTube captions) hears the words. Analysis stays on this machine.
             """.strip()
         )
         clip_map = gr.State({})
@@ -105,7 +111,12 @@ Muse Glimmer reads the pictures. Whisper (optional) hears the words. Nothing lea
         with gr.Tabs():
             with gr.Tab("Ingest"):
                 with gr.Row():
-                    video = gr.Video(label="Recording", sources=["upload"])
+                    with gr.Column():
+                        youtube_url = gr.Textbox(
+                            label="YouTube URL",
+                            placeholder="https://www.youtube.com/watch?v=…",
+                        )
+                        video = gr.Video(label="Or upload a file", sources=["upload"])
                     with gr.Column():
                         mode = gr.Radio(
                             choices=["full", "scenes", "dry"],
@@ -113,7 +124,11 @@ Muse Glimmer reads the pictures. Whisper (optional) hears the words. Nothing lea
                             label="Mode",
                             info="full = every 45s chunk · scenes = cut-aware (faster) · dry = FFmpeg only",
                         )
-                        whisper = gr.Checkbox(value=True, label="Local Whisper transcript")
+                        whisper = gr.Checkbox(value=True, label="Local Whisper if no captions")
+                        prefer_captions = gr.Checkbox(
+                            value=True,
+                            label="Prefer YouTube captions when available",
+                        )
                         chunk_s = gr.Slider(15, 90, value=45, step=5, label="Chunk length (seconds)")
                         max_chunks = gr.Number(value=0, precision=0, label="Max windows (0 = default)")
                         refine = gr.Checkbox(value=True, label="Refine diagram stills with Glimmer")
@@ -138,7 +153,7 @@ Muse Glimmer reads the pictures. Whisper (optional) hears the words. Nothing lea
 
         go.click(
             fn=run_ingest,
-            inputs=[video, mode, whisper, chunk_s, max_chunks, refine],
+            inputs=[youtube_url, video, mode, whisper, prefer_captions, chunk_s, max_chunks, refine],
             outputs=[log, overview, gallery, last_clip],
         )
 

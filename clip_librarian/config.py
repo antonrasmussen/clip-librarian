@@ -18,6 +18,8 @@ class Settings:
     glimmer_media_mode: str
     data_dir: Path
     whisper_model: str
+    ytdlp_max_height: int
+    ytdlp_cookies: str
 
     @property
     def media_dir(self) -> Path:
@@ -28,12 +30,17 @@ class Settings:
         return self.data_dir / "wiki"
 
     @property
+    def downloads_dir(self) -> Path:
+        return self.data_dir / "downloads"
+
+    @property
     def index_path(self) -> Path:
         return self.data_dir / "index.sqlite"
 
     def ensure_dirs(self) -> None:
         self.media_dir.mkdir(parents=True, exist_ok=True)
         self.wiki_dir.mkdir(parents=True, exist_ok=True)
+        self.downloads_dir.mkdir(parents=True, exist_ok=True)
 
 
 def load_settings() -> Settings:
@@ -48,6 +55,8 @@ def load_settings() -> Settings:
         glimmer_media_mode=mode,
         data_dir=data,
         whisper_model=_env("WHISPER_MODEL", "base.en"),
+        ytdlp_max_height=int(_env("YTDLP_MAX_HEIGHT", "720")),
+        ytdlp_cookies=_env("YTDLP_COOKIES", ""),
     )
     settings.ensure_dirs()
     return settings

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-from pathlib import Path
 
 from clip_librarian.config import load_settings
 from clip_librarian.pipeline import IngestOptions, ingest
@@ -12,19 +11,27 @@ from clip_librarian.wiki import WikiStore
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="clip-librarian",
-        description="Turn local recordings into a searchable wiki with Muse Glimmer.",
+        description="Turn local or YouTube recordings into a searchable wiki with Muse Glimmer.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     ingest_p = sub.add_parser("ingest", help="Analyze a video into wiki pages")
-    ingest_p.add_argument("video", type=Path)
+    ingest_p.add_argument(
+        "video",
+        help="Local video path or YouTube URL (youtube.com / youtu.be)",
+    )
     ingest_p.add_argument(
         "--mode",
         choices=("full", "scenes", "dry"),
-        default="full",
-        help="full=every chunk, scenes=scene-change windows, dry=no Glimmer",
+        default="scenes",
+        help="full=every chunk, scenes=scene-change windows (default), dry=no Glimmer",
     )
     ingest_p.add_argument("--no-whisper", action="store_true")
+    ingest_p.add_argument(
+        "--no-captions",
+        action="store_true",
+        help="Ignore YouTube captions and use Whisper (or nothing) instead",
+    )
     ingest_p.add_argument("--chunk-seconds", type=float, default=45.0)
     ingest_p.add_argument("--max-chunks", type=int, default=0)
     ingest_p.add_argument("--no-refine", action="store_true")
@@ -42,18 +49,27 @@ def main(argv: list[str] | None = None) -> int:
     settings = load_settings()
 
     if args.cmd == "ingest":
-        record = ingest(
-            args.video,
-            IngestOptions(
-                mode=args.mode,
-                whisper=not args.no_whisper,
-                chunk_s=args.chunk_seconds,
-                max_chunks=args.max_chunks,
-                refine_diagrams=not args.no_refine,
-            ),
-            settings=settings,
-            progress=lambda msg: print(msg, flush=True),
-        )
+        from clip_librarian.ffmpeg_bin import FfmpegError
+        from clip_librarian.glimmer import GlimmerError
+        from clip_librarian.youtube import YoutubeError
+
+        try:
+            record = ingest(
+                args.video,
+                IngestOptions(
+                    mode=args.mode,
+                    whisper=not args.no_whisper,
+                    chunk_s=args.chunk_seconds,
+                    max_chunks=args.max_chunks,
+                    refine_diagrams=not args.no_refine,
+                    prefer_captions=not args.no_captions,
+                ),
+                settings=settings,
+                progress=lambda msg: print(msg, flush=True),
+            )
+        except (YoutubeError, FfmpegError, GlimmerError, FileNotFoundError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         print(f"\nDone: {record.wiki_dir / 'index.md'}")
         return 0
 

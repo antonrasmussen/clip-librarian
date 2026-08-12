@@ -1,8 +1,8 @@
 # Clip Librarian
 
-Local recordings → a searchable markdown wiki.
+YouTube links or local recordings → a searchable markdown wiki.
 
-[Muse Glimmer 30B](https://huggingface.co/meta-models/Muse-Glimmer-30B) watches the video (slides, whiteboards, UI, diagrams). Optional [faster-whisper](https://github.com/SYSTRAN/faster-whisper) transcribes audio on the same machine. Pages land in Obsidian-friendly markdown with FTS5 search. Nothing is uploaded.
+[Muse Glimmer 30B](https://huggingface.co/meta-models/Muse-Glimmer-30B) watches the video (slides, whiteboards, UI, diagrams). YouTube captions are used when present; otherwise optional [faster-whisper](https://github.com/SYSTRAN/faster-whisper) transcribes locally. Pages land in Obsidian-friendly markdown with FTS5 search. Glimmer analysis never leaves the machine — only the YouTube fetch talks to the internet.
 
 Glimmer’s perception encoder samples **2 fps, max 96 frames** (~48s of dense coverage). Clip Librarian therefore **chunks** long lectures instead of sending the whole file at once.
 
@@ -27,11 +27,11 @@ Modes:
 ## Requirements
 
 - Python 3.10+
-- [FFmpeg](https://ffmpeg.org/) on `PATH` (`ffmpeg` + `ffprobe`)
-- A Muse Glimmer server for real analysis (skip with `--mode dry`)
-  - **24 GB VRAM:** `llama serve -hf meta-models/Muse-Glimmer-30B-GGUF`
-  - Official files: `muse-glimmer-30B-kquant-17gb.gguf` + `mmproj-kquant.gguf`
-  - Needs a **recent** llama.cpp (architecture `muse-glimmer` + `input_video`)
+- FFmpeg: system install on `PATH` **or** `pip install imageio-ffmpeg` (bundled binary; used automatically)
+- A Muse Glimmer server for real analysis (skip with `--mode dry`, or ingest falls back to dry if nothing is listening on `:8080`)
+  - **24 GB VRAM:** full GPU offload of the 17 GB k-quant + mmproj
+  - **8 GB VRAM (e.g. RTX 3050):** hybrid CPU/GPU via `--fit on` — works, slower
+  - Needs a **recent** llama.cpp (`muse-glimmer` + `input_video` / mtmd)
 
 ## Setup
 
@@ -44,11 +44,14 @@ pip install -e ".[whisper]"
 cp .env.example .env   # optional
 ```
 
-Start Glimmer (another terminal):
+FFmpeg: either `winget install Gyan.FFmpeg` (then restart the terminal) or rely on `imageio-ffmpeg`, which ships with the install above.
+
+Start Glimmer (another terminal). First run downloads ~19 GB of weights:
 
 ```bash
-# Windows
-scripts\serve-glimmer.cmd
+# Windows (git bash or cmd) — uses %USERPROFILE%\llama.cpp if present
+bash scripts/serve-glimmer.sh
+# or: scripts\serve-glimmer.cmd
 
 # macOS / Linux
 bash scripts/serve-glimmer.sh
@@ -57,7 +60,11 @@ bash scripts/serve-glimmer.sh
 Or by hand:
 
 ```bash
-llama serve -hf meta-models/Muse-Glimmer-30B-GGUF --port 8080 --ctx-size 32768
+# if llama.cpp is on PATH
+llama serve -hf meta-models/Muse-Glimmer-30B-GGUF --port 8080 --fit on --fit-ctx 4096
+
+# Windows CUDA build extracted to ~/llama.cpp
+~/llama.cpp/llama.exe serve -hf meta-models/Muse-Glimmer-30B-GGUF --port 8080 --fit on --fit-ctx 4096
 ```
 
 If you set `GLIMMER_MEDIA_MODE=file` in `.env`, also pass `--media-path /abs/path/to/clip-librarian/data/media` so llama.cpp will read local chunk files. Default is `base64` (no extra flag; chunks are re-encoded to 2 fps / 480p so they stay small).
@@ -75,7 +82,10 @@ Then open http://127.0.0.1:7860
 CLI:
 
 ```bash
-# try the wiki without a GPU
+# YouTube (downloads via yt-dlp, then same pipeline)
+python -m clip_librarian ingest "https://www.youtube.com/watch?v=dQw4w9WgXcQ" --mode dry
+
+# local file, no GPU
 python -m clip_librarian ingest talk.mp4 --mode dry
 
 # faster pass over a long lecture
@@ -88,16 +98,19 @@ python -m clip_librarian list
 python -m clip_librarian search "residual stream"
 ```
 
+Age-restricted or bot-gated YouTube videos: export a cookies.txt from your browser and set `YTDLP_COOKIES` (see `.env.example`).
+
 ## How a pass works
 
-1. Probe duration with ffprobe.
-2. Optional Whisper over the original file (keeps audio; visual chunks are silent).
-3. Plan windows (`full` or `scenes`).
-4. Transcode each window to **2 fps, max 480p** H.264 — matches Glimmer’s sampler and stays under 96 frames.
-5. Send `input_video` to the OpenAI-compatible server. If that fails, fall back to timestamped stills.
-6. Merge chunk JSON into one archive (second Glimmer call; local merge if synthesis fails).
-7. Extract diagram stills; optional still-image refine pass for OCR-ish slide text.
-8. Write markdown + FTS index under `data/wiki/`.
+1. If the input is a YouTube URL, download it with yt-dlp (≤720p) into `data/downloads/`. With FFmpeg, video+audio are merged; without it, a single progressive file is used.
+2. Probe duration with ffprobe, or `ffmpeg -i` if ffprobe is missing.
+3. Use YouTube captions when available; otherwise optional Whisper over the file.
+4. Plan windows (`full` or `scenes`).
+5. Transcode each window to **2 fps, max 480p** H.264 — matches Glimmer’s sampler and stays under 96 frames.
+6. Send `input_video` to the OpenAI-compatible server. If that fails, fall back to timestamped stills.
+7. Merge chunk JSON into one archive (second Glimmer call; local merge if synthesis fails).
+8. Extract diagram stills; optional still-image refine pass for OCR-ish slide text.
+9. Write markdown + FTS index under `data/wiki/`.
 
 A 45‑minute lecture in `full` mode is ~60 Glimmer calls. Use `scenes` first.
 
@@ -111,6 +124,8 @@ A 45‑minute lecture in `full` mode is ~60 Glimmer calls. Use `scenes` first.
 | `GLIMMER_MEDIA_MODE` | `base64` | `base64` or `file` |
 | `CLIP_LIBRARIAN_DATA` | `./data` | Wiki, media chunks, SQLite |
 | `WHISPER_MODEL` | `base.en` | faster-whisper size |
+| `YTDLP_MAX_HEIGHT` | `720` | YouTube download cap |
+| `YTDLP_COOKIES` | _(empty)_ | Netscape cookies.txt for gated videos |
 
 Works with any OpenAI-compatible Glimmer host, including [Inference Endpoints](https://huggingface.co/meta-models/Muse-Glimmer-30B). Keep `GLIMMER_BASE_URL` pointed at `/v1`.
 
@@ -119,6 +134,7 @@ Works with any OpenAI-compatible Glimmer host, including [Inference Endpoints](h
 ```
 clip_librarian/
   pipeline.py     ingest loop
+  youtube.py      yt-dlp download + VTT captions
   glimmer.py      chat/completions + video/image parts
   video.py        ffmpeg chunk / scene / frame helpers
   transcribe.py   faster-whisper
